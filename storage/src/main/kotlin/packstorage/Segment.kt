@@ -18,6 +18,8 @@ internal class Segment private constructor(
     private val ends: LongBuffer,
     var size: Int,
 ) {
+    private val mappedBody by lazy { MappedBody(file) }
+
     fun offset(slot: Int): Long {
         if (slot == 0) return 0
         val record = (slot - 1) * 2
@@ -50,10 +52,14 @@ internal class Segment private constructor(
         size++
     }
 
-    fun read(slot: Int): ByteArray {
+    fun read(slot: Int, mode: SealedReadMode): ByteArray {
         val start = offset(slot)
         val bytes = ByteArray(length(slot))
-        FileChannel.open(file, READ).use { it.readFully(ByteBuffer.wrap(bytes), start) }
+        if (mode == SealedReadMode.MMAP && ends.isReadOnly) {
+            mappedBody.read(start, bytes)
+        } else {
+            FileChannel.open(file, READ).use { it.readFully(ByteBuffer.wrap(bytes), start) }
+        }
         return bytes
     }
 

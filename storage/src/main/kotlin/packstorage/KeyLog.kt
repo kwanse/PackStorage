@@ -5,7 +5,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 
-internal class KeyLog(private val directory: Path) {
+internal class KeyLog(private val directory: Path, private val sealedReads: SealedReadMode) {
     private val segments = ConcurrentHashMap<Long, Segment>()
 
     @Volatile private var published = 0L
@@ -15,14 +15,16 @@ internal class KeyLog(private val directory: Path) {
         val numbers = Files.list(directory).use { paths ->
             paths.map { it.fileName.toString() }
                 .filter { it.endsWith(".pack") || it.endsWith(".idx") }
-                .map { it.substringBeforeLast('.').toLong() }
+                .map { it.substringBeforeLast('.').toLongOrNull() ?: throw IOException("Invalid segment name: $it") }
                 .distinct().sorted().toList()
         }
         for ((index, number) in numbers.withIndex()) {
             if (number != index.toLong()) throw IOException("Missing segment before $number in $directory")
-            val segment = Segment.open(directory, number, index == numbers.lastIndex)
-            segments[number] = segment
-            published += segment.size
+        }
+        numbers.lastOrNull()?.let { number ->
+            val tail = Segment.open(directory, number, true)
+            segments[number] = tail
+            published = number * BLOCKS_PER_SEGMENT + tail.size
         }
     }
 
@@ -46,7 +48,7 @@ internal class KeyLog(private val directory: Path) {
 
     fun read(number: Long): ByteArray {
         if (number >= published) throw MissingBlock(number)
-        return segment(number).read(slot(number))
+        return segment(number).read(slot(number), sealedReads)
     }
 
     fun range(first: Long, count: Int): BlockRange {
@@ -69,6 +71,7 @@ internal class KeyLog(private val directory: Path) {
         return BlockRange(lengths, spans)
     }
 
-    private fun segment(number: Long) = segments.getValue(number / BLOCKS_PER_SEGMENT)
+    private fun segment(number: Long): Segment =
+        segments.computeIfAbsent(number / BLOCKS_PER_SEGMENT) { Segment.open(directory, it, false) }
     private fun slot(number: Long) = (number % BLOCKS_PER_SEGMENT).toInt()
 }

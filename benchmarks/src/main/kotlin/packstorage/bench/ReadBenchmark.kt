@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
 import kotlin.random.Random
 import packstorage.BlockStore
+import packstorage.SealedReadMode
 
 @Volatile private var consumed = ByteArray(0)
 
@@ -20,6 +21,7 @@ fun main(args: Array<String>) {
     val blocks = args.getOrNull(1)?.toInt() ?: 8
     val bytes = args.getOrNull(2)?.toInt() ?: 4096
     val samples = args.getOrNull(3)?.toInt() ?: 20000
+    val mode = args.getOrNull(4)?.uppercase()?.let(SealedReadMode::valueOf) ?: SealedReadMode.POSITIONAL
     require(keyCount > 0 && blocks > 0 && bytes in 1..(16 * 1024 * 1024) && samples >= 100)
     val directory = Files.createTempDirectory("packstorage-bench-")
     try {
@@ -28,8 +30,8 @@ fun main(args: Array<String>) {
         val random = Random(2)
         val keyOrder = IntArray(samples) { random.nextInt(keyCount) }
         val blockOrder = IntArray(samples) { random.nextInt(blocks) }
-        println("keys=$keyCount blocks/key=$blocks bytes/block=$bytes reads=$samples warm-page-cache")
-        BlockStore(directory.resolve("store")).use { store ->
+        println("keys=$keyCount blocks/key=$blocks bytes/block=$bytes reads=$samples mode=$mode warm-page-cache")
+        BlockStore(directory.resolve("store"), mode).use { store ->
             repeat(blocks) { n -> for (key in keys) store.append(key, n.toLong(), payload) }
             val read: (Int) -> Unit = { i -> consumed = store.read(keys[keyOrder[i]], blockOrder[i].toLong()) }
             repeat(minOf(samples, 10000), read)

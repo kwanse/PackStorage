@@ -132,6 +132,26 @@ class BlockStoreTest {
         }
     }
 
+    @Test fun `sealed payload read spans two mapped windows`() {
+        BlockStore(root).use { it.append("key", 0, byteArrayOf(0)) }
+        val pack = find(root, "0.pack")
+        val start = (1L shl 30) - 2
+        val bytes = byteArrayOf(11, 12, 13, 14, 15)
+        FileChannel.open(pack, WRITE).use { it.writeFully(ByteBuffer.wrap(bytes), start) }
+        val records = ByteBuffer.allocate(BLOCKS_PER_SEGMENT * 16)
+        repeat(BLOCKS_PER_SEGMENT) { slot ->
+            val end = if (slot == 0) start else start + bytes.size
+            records.putLong(end).putLong(end.inv())
+        }
+        Files.write(pack.resolveSibling("0.idx"), records.array())
+        BlockStore(root, SealedReadMode.MMAP).use {
+            assertArrayEquals(bytes, it.read("key", 1))
+            assertArrayEquals(byteArrayOf(), it.read("key", 2))
+            it.append("key", BLOCKS_PER_SEGMENT.toLong(), bytes)
+            assertArrayEquals(bytes, it.read("key", BLOCKS_PER_SEGMENT.toLong()))
+        }
+    }
+
     private fun find(directory: Path, file: String): Path =
         Files.walk(directory).use { paths -> paths.filter { it.fileName.toString() == file }.findFirst().orElseThrow() }
 }

@@ -20,7 +20,7 @@ class MissingBlock(first: Long, count: Int = 1) :
     NoSuchElementException("No committed range starting at block $first with count $count")
 
 /** A single process owns a directory. Each independent UTF-8 key has its own block sequence. */
-class BlockStore(directory: Path) : Closeable {
+class BlockStore(directory: Path, private val sealedReads: SealedReadMode = SealedReadMode.POSITIONAL) : Closeable {
     private val root = directory.toAbsolutePath().normalize()
     private val logs = ConcurrentHashMap<String, KeyLog>()
     private val lifecycle = ReentrantReadWriteLock()
@@ -65,7 +65,7 @@ class BlockStore(directory: Path) : Closeable {
             val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
             val path = root.resolve(HexFormat.of().formatHex(digest))
             if (!Files.isDirectory(path)) onMissing(path)
-            KeyLog(path)
+            KeyLog(path, sealedReads)
         }
     }
 
