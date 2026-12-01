@@ -113,6 +113,13 @@ private fun compareBodyReads(path: Path, bytes: Int, samples: Int) {
 }
 
 private fun sample(name: String, samples: Int, action: (Int) -> Unit) {
+    val latency = measureLatency(samples, action)
+    println("$name p50=%.2f us p99=%.2f us".format(latency.p50, latency.p99))
+}
+
+internal data class LatencyMicros(val p50: Double, val p99: Double)
+
+internal fun measureLatency(samples: Int, action: (Int) -> Unit): LatencyMicros {
     val nanos = LongArray(samples)
     for (i in nanos.indices) {
         val start = System.nanoTime()
@@ -121,5 +128,5 @@ private fun sample(name: String, samples: Int, action: (Int) -> Unit) {
     }
     nanos.sort()
     fun micros(p: Double) = nanos[ceil(p * samples).toInt() - 1] / 1000.0
-    println("$name p50=%.2f us p99=%.2f us".format(micros(0.50), micros(0.99)))
+    return LatencyMicros(micros(0.50), micros(0.99))
 }
