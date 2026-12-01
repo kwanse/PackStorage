@@ -1,6 +1,7 @@
 package packstorage
 
 import java.io.Closeable
+import java.io.IOException
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
 import java.nio.channels.OverlappingFileLockException
@@ -9,6 +10,9 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption.CREATE
 import java.nio.file.StandardOpenOption.WRITE
 import java.security.MessageDigest
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
 import java.util.HexFormat
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantReadWriteLock
@@ -22,9 +26,19 @@ class MissingBlock(first: Long, count: Int = 1) :
     NoSuchElementException("No committed range starting at block $first with count $count")
 
 /** A single process owns a directory. Each independent UTF-8 key has its own block sequence. */
-class BlockStore(directory: Path, private val sealedReads: SealedReadMode = SealedReadMode.POSITIONAL) : Closeable {
+class BlockStore(
+    directory: Path,
+    private val sealedReads: SealedReadMode,
+    private val clock: Clock,
+) : Closeable {
+    constructor(directory: Path, sealedReads: SealedReadMode = SealedReadMode.POSITIONAL) :
+        this(directory, sealedReads, Clock.systemUTC())
+
+    constructor(directory: Path, clock: Clock) : this(directory, SealedReadMode.POSITIONAL, clock)
+
     private val root: Path
     private val logs = ConcurrentHashMap<String, KeyLog>()
+    private val directories = ConcurrentHashMap<Path, KeyLog>()
     private val lifecycle = ReentrantReadWriteLock()
     private val owner: FileLock
 
@@ -48,35 +62,80 @@ class BlockStore(directory: Path, private val sealedReads: SealedReadMode = Seal
         val log = keyLog(key) { path ->
             if (expectedBlockNo != 0L) throw BlockConflict(expectedBlockNo, 0)
             createDirectory(path)
-        }
+            true
+        } ?: error("Key creation failed")
         log.append(expectedBlockNo, bytes)
     }
 
     fun read(key: String, blockNo: Long): ByteArray = lifecycle.read {
         require(blockNo >= 0)
-        keyLog(key) { throw MissingBlock(blockNo) }.read(blockNo)
+        keyLog(key)?.read(blockNo) ?: throw MissingBlock(blockNo)
     }
 
     fun readRange(key: String, first: Long, count: Int): BlockRange = lifecycle.read {
         require(first >= 0 && count > 0)
-        keyLog(key) { throw MissingBlock(first, count) }.range(first, count)
+        val log = keyLog(key) ?: throw MissingBlock(first, count)
+        log.range(first, count, ::whileOpen)
     }
 
-    private fun keyLog(key: String, onMissing: (Path) -> Unit): KeyLog {
+    private fun whileOpen(action: () -> Unit) = lifecycle.read {
+        check(owner.isValid) { "Store is closed" }
+        action()
+    }
+
+    fun delete(key: String, first: Long, count: Int = 1): Long = lifecycle.read {
+        require(first >= 0 && count > 0)
+        keyLog(key)?.delete(first, count.toLong()) ?: 0L
+    }
+
+    fun deleteAll(key: String): Long = lifecycle.read {
+        keyLog(key)?.delete(0, Long.MAX_VALUE) ?: 0L
+    }
+
+    fun deleteByStoredTime(key: String, before: Instant, fromInclusive: Instant? = null): Long = lifecycle.read {
+        require(fromInclusive == null || fromInclusive < before)
+        keyLog(key)?.deleteStoredBetween(fromInclusive, before) ?: 0L
+    }
+
+    /** Includes durable keys that haven't been opened by a request since restart. */
+    fun expireOlderThan(age: Duration): Long = lifecycle.read {
+        check(owner.isValid) { "Store is closed" }
+        require(!age.isZero && !age.isNegative) { "Retention age must be positive" }
+        val before = clock.instant().minus(age)
+        var removed = 0L
+        var failure: IOException? = null
+        Files.newDirectoryStream(root).use { entries ->
+            for (path in entries) {
+                if (!KEY_DIRECTORY.matches(path.fileName.toString()) || !Files.isDirectory(path)) continue
+                try {
+                    removed += openLog(path).deleteStoredBetween(null, before)
+                } catch (e: IOException) {
+                    if (failure == null) failure = IOException("Retention sweep incomplete")
+                    failure.addSuppressed(e)
+                }
+            }
+        }
+        failure?.let { throw it }
+        removed
+    }
+
+    private fun keyLog(key: String, onMissing: (Path) -> Boolean = { false }): KeyLog? {
         check(owner.isValid) { "Store is closed" }
         require(key.isNotEmpty()) { "Key must be nonempty" }
-        return logs.computeIfAbsent(key) {
-            val bytes = key.encodeToByteArray(throwOnInvalidSequence = true)
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-            val path = root.resolve(HexFormat.of().formatHex(digest))
-            if (!Files.isDirectory(path)) onMissing(path)
-            KeyLog(path, sealedReads)
-        }
+        logs[key]?.let { return it }
+        val bytes = key.encodeToByteArray(throwOnInvalidSequence = true)
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val path = root.resolve(HexFormat.of().formatHex(digest))
+        if (!Files.isDirectory(path) && !onMissing(path)) return null
+        return openLog(path).also { logs[key] = it }
     }
+
+    private fun openLog(path: Path) = directories.computeIfAbsent(path) { KeyLog(it, sealedReads, clock) }
 
     override fun close() = lifecycle.write {
         if (!owner.isValid) return@write
         logs.clear()
+        directories.clear()
         try {
             owner.channel().close()
         } finally {
@@ -85,6 +144,7 @@ class BlockStore(directory: Path, private val sealedReads: SealedReadMode = Seal
     }
 
     private companion object {
+        val KEY_DIRECTORY = Regex("[0-9a-f]{64}")
         val ownedRoots = ConcurrentHashMap.newKeySet<Path>()
 
         fun acquireLock(root: Path): FileLock {

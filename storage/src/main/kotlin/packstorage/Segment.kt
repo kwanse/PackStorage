@@ -19,6 +19,7 @@ internal class Segment private constructor(
     var size: Int,
 ) {
     private val mappedBody by lazy { MappedBody(file) }
+    private val times = file.resolveSibling(file.fileName.toString().removeSuffix(".pack") + ".time")
 
     fun offset(slot: Int): Long {
         if (slot == 0) return 0
@@ -36,13 +37,14 @@ internal class Segment private constructor(
         return length.toInt()
     }
 
-    fun append(bytes: ByteArray) {
+    fun append(bytes: ByteArray, storedMillis: Long) {
         val start = offset(size)
         val end = Math.addExact(start, bytes.size.toLong())
         FileChannel.open(file, WRITE).use {
             it.writeFully(ByteBuffer.wrap(bytes), start)
             it.force(true)
         }
+        StoredTimes.record(times, size, storedMillis)
         val record = ByteBuffer.allocate(RECORD_BYTES).putLong(end).putLong(end.inv()).flip()
         FileChannel.open(index, WRITE).use {
             it.writeFully(record, size.toLong() * RECORD_BYTES)

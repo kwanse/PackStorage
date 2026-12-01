@@ -8,15 +8,24 @@ import java.nio.file.StandardOpenOption.READ
 
 internal data class FileSpan(val file: Path, val start: Long, val end: Long)
 
-/** Boundaries and immutable file spans captured at the time of the read. */
+/** A range may be streamed while its store is open and all requested blocks still exist. */
 class BlockRange internal constructor(
     val lengths: IntArray,
     private val spans: List<FileSpan>,
+    private val whileReadable: (() -> Unit) -> Unit,
 ) {
     val byteCount: Long = spans.sumOf { it.end - it.start }
 
     /** Concatenates the original payloads, reading each segment in one forward pass. */
-    fun writeTo(output: OutputStream) {
+    fun writeTo(output: OutputStream) = writeTo(output) {}
+
+    /** Runs the response preamble only after revalidation, under the same read lock as the payload. */
+    fun writeTo(output: OutputStream, beforeBody: () -> Unit) = whileReadable {
+        beforeBody()
+        copyTo(output)
+    }
+
+    private fun copyTo(output: OutputStream) {
         if (byteCount == 0L) return
         val buffer = ByteBuffer.allocate(minOf(byteCount, 64L * 1024).toInt())
         for (span in spans) {
