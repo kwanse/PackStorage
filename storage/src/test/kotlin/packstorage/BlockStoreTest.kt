@@ -62,9 +62,21 @@ class BlockStoreTest {
         val store = BlockStore(root)
         store.use {
             assertThrows(OverlappingFileLockException::class.java) { BlockStore(root) }
+            assertEquals(1, probeLock())
         }
         assertThrows(IllegalStateException::class.java) { store.read("key", 0) }
-        BlockStore(root).close()
+        assertEquals(0, probeLock())
+        BlockStore(root).use {
+            store.close()
+            assertThrows(OverlappingFileLockException::class.java) { BlockStore(root) }
+        }
+    }
+
+    private fun probeLock(): Int {
+        val classpath = Path.of(FileLockProbe::class.java.protectionDomain.codeSource.location.toURI())
+        val java = Path.of(System.getProperty("java.home"), "bin", "java")
+        return ProcessBuilder(java.toString(), "-cp", classpath.toString(),
+            FileLockProbe::class.java.name, root.resolve("store.lock").toString()).inheritIO().start().waitFor()
     }
 
     @Test fun `one of concurrent identical writes commits`() {

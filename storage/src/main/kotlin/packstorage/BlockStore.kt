@@ -2,6 +2,8 @@ package packstorage
 
 import java.io.Closeable
 import java.nio.channels.FileChannel
+import java.nio.channels.FileLock
+import java.nio.channels.OverlappingFileLockException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption.CREATE
@@ -21,18 +23,21 @@ class MissingBlock(first: Long, count: Int = 1) :
 
 /** A single process owns a directory. Each independent UTF-8 key has its own block sequence. */
 class BlockStore(directory: Path, private val sealedReads: SealedReadMode = SealedReadMode.POSITIONAL) : Closeable {
-    private val root = directory.toAbsolutePath().normalize()
+    private val root: Path
     private val logs = ConcurrentHashMap<String, KeyLog>()
     private val lifecycle = ReentrantReadWriteLock()
-    private val owner: FileChannel
+    private val owner: FileLock
 
     init {
-        createDirectory(root)
-        owner = FileChannel.open(root.resolve("store.lock"), CREATE, WRITE)
+        val requested = directory.toAbsolutePath().normalize()
+        createDirectory(requested)
+        root = requested.toRealPath()
+        // Closing a second descriptor for this file can release the process's lock on POSIX systems.
+        if (!ownedRoots.add(root)) throw OverlappingFileLockException()
         try {
-            check(owner.tryLock() != null) { "Store already open: $root" }
+            owner = acquireLock(root)
         } catch (failure: Exception) {
-            owner.close()
+            ownedRoots.remove(root)
             throw failure
         }
     }
@@ -58,7 +63,7 @@ class BlockStore(directory: Path, private val sealedReads: SealedReadMode = Seal
     }
 
     private fun keyLog(key: String, onMissing: (Path) -> Unit): KeyLog {
-        check(owner.isOpen) { "Store is closed" }
+        check(owner.isValid) { "Store is closed" }
         require(key.isNotEmpty()) { "Key must be nonempty" }
         return logs.computeIfAbsent(key) {
             val bytes = key.encodeToByteArray(throwOnInvalidSequence = true)
@@ -70,7 +75,26 @@ class BlockStore(directory: Path, private val sealedReads: SealedReadMode = Seal
     }
 
     override fun close() = lifecycle.write {
+        if (!owner.isValid) return@write
         logs.clear()
-        owner.close()
+        try {
+            owner.channel().close()
+        } finally {
+            ownedRoots.remove(root)
+        }
+    }
+
+    private companion object {
+        val ownedRoots = ConcurrentHashMap.newKeySet<Path>()
+
+        fun acquireLock(root: Path): FileLock {
+            val channel = FileChannel.open(root.resolve("store.lock"), CREATE, WRITE)
+            try {
+                return checkNotNull(channel.tryLock()) { "Store already open: $root" }
+            } catch (failure: Exception) {
+                channel.close()
+                throw failure
+            }
+        }
     }
 }
