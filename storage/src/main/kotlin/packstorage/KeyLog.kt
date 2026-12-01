@@ -35,6 +35,7 @@ internal class KeyLog(private val directory: Path) {
             val number = expected / BLOCKS_PER_SEGMENT
             val segment = segments.computeIfAbsent(number) { Segment.open(directory, number, true) }
             segment.append(bytes)
+            if (segment.size == BLOCKS_PER_SEGMENT) segments[number] = segment.seal()
             published = expected + 1
             return true
         } catch (failure: IOException) {
@@ -60,7 +61,7 @@ internal class KeyLog(private val directory: Path) {
             val start = slot(number)
             val blocks = minOf(count - taken, BLOCKS_PER_SEGMENT - start)
             for (i in 0 until blocks) {
-                lengths[taken + i] = Math.toIntExact(segment.offset(start + i + 1) - segment.offset(start + i))
+                lengths[taken + i] = segment.length(start + i)
             }
             spans.add(FileSpan(segment.file, segment.offset(start), segment.offset(start + blocks)))
             taken += blocks

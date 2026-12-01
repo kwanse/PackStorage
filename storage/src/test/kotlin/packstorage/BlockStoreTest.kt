@@ -119,6 +119,19 @@ class BlockStoreTest {
         BlockStore(root).use { assertArrayEquals(byteArrayOf(42), it.read("key", 4)) }
     }
 
+    @Test fun `sealed mapped index detects damaged interior entries on access`() {
+        BlockStore(root).use { it.append("key", 0, byteArrayOf(1)) }
+        val pack = find(root, "0.pack")
+        val records = ByteBuffer.allocate(BLOCKS_PER_SEGMENT * 16)
+        repeat(BLOCKS_PER_SEGMENT) { records.putLong(1).putLong(1L.inv()) }
+        records.putLong(10 * 16 + 8, 123)
+        Files.write(pack.resolveSibling("0.idx"), records.array())
+        BlockStore(root).use {
+            assertArrayEquals(byteArrayOf(1), it.read("key", 0))
+            assertThrows(IOException::class.java) { it.readRange("key", 10, 1) }
+        }
+    }
+
     private fun find(directory: Path, file: String): Path =
         Files.walk(directory).use { paths -> paths.filter { it.fileName.toString() == file }.findFirst().orElseThrow() }
 }

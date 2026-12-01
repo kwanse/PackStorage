@@ -2,6 +2,7 @@ package packstorage
 
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.LongBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
@@ -14,10 +15,24 @@ private const val RECORD_BYTES = 2 * Long.SIZE_BYTES
 internal class Segment private constructor(
     val file: Path,
     private val index: Path,
-    private val ends: LongArray,
+    private val ends: LongBuffer,
     var size: Int,
 ) {
-    fun offset(slot: Int): Long = if (slot == 0) 0 else ends[slot - 1]
+    fun offset(slot: Int): Long {
+        if (slot == 0) return 0
+        val record = (slot - 1) * 2
+        val end = ends.get(record)
+        if (end < 0 || ends.get(record + 1) != end.inv()) {
+            throw IOException("Invalid offset at record ${slot - 1} in $index")
+        }
+        return end
+    }
+
+    fun length(slot: Int): Int {
+        val length = offset(slot + 1) - offset(slot)
+        if (length !in 0..Int.MAX_VALUE.toLong()) throw IOException("Invalid block size at $slot in $index")
+        return length.toInt()
+    }
 
     fun append(bytes: ByteArray) {
         val start = offset(size)
@@ -31,13 +46,13 @@ internal class Segment private constructor(
             it.writeFully(record, size.toLong() * RECORD_BYTES)
             it.force(true)
         }
-        ends[size] = end
+        ends.put(size * 2, end).put(size * 2 + 1, end.inv())
         size++
     }
 
     fun read(slot: Int): ByteArray {
         val start = offset(slot)
-        val bytes = ByteArray(Math.toIntExact(offset(slot + 1) - start))
+        val bytes = ByteArray(length(slot))
         FileChannel.open(file, READ).use { it.readFully(ByteBuffer.wrap(bytes), start) }
         return bytes
     }
@@ -52,8 +67,18 @@ internal class Segment private constructor(
             if (indexSize > RECORD_BYTES.toLong() * BLOCKS_PER_SEGMENT) {
                 throw IOException("Oversized index: $index")
             }
+            if (indexSize == BLOCKS_PER_SEGMENT.toLong() * RECORD_BYTES) {
+                val sealed = mapSealed(file, index)
+                val end = try {
+                    sealed.offset(BLOCKS_PER_SEGMENT)
+                } catch (torn: IOException) {
+                    if (!last) throw torn
+                    null
+                }
+                if (end != null && end == dataSize) return sealed
+            }
             val records = ByteBuffer.wrap(Files.readAllBytes(index))
-            val ends = LongArray(BLOCKS_PER_SEGMENT)
+            val ends = LongBuffer.allocate(BLOCKS_PER_SEGMENT * 2)
             var size = 0
             var previous = 0L
             while (records.remaining() >= RECORD_BYTES) {
@@ -66,7 +91,8 @@ internal class Segment private constructor(
                 if (end < previous || end > dataSize || end - previous > Int.MAX_VALUE) {
                     throw IOException("Invalid block boundary at record $size in $index")
                 }
-                ends[size++] = end
+                ends.put(size * 2, end).put(size * 2 + 1, complement)
+                size++
                 previous = end
             }
             if (!last && (size != BLOCKS_PER_SEGMENT || previous != dataSize)) {
@@ -74,7 +100,14 @@ internal class Segment private constructor(
             }
             truncateTail(index, size.toLong() * RECORD_BYTES)
             truncateTail(file, previous)
-            return Segment(file, index, ends, size)
+            return if (size == BLOCKS_PER_SEGMENT) mapSealed(file, index) else Segment(file, index, ends, size)
+        }
+
+        private fun mapSealed(file: Path, index: Path): Segment {
+            val mapped = FileChannel.open(index, READ).use {
+                it.map(FileChannel.MapMode.READ_ONLY, 0, BLOCKS_PER_SEGMENT.toLong() * RECORD_BYTES)
+            }
+            return Segment(file, index, mapped.asLongBuffer(), BLOCKS_PER_SEGMENT)
         }
 
         private fun ensurePair(file: Path, index: Path, last: Boolean) {
@@ -92,4 +125,6 @@ internal class Segment private constructor(
             FileChannel.open(path, WRITE).use { it.truncate(committedBytes).force(true) }
         }
     }
+
+    fun seal(): Segment = mapSealed(file, index)
 }
