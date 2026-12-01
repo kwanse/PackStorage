@@ -5,6 +5,7 @@ import jakarta.servlet.http.HttpServletResponse
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.time.Instant
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType.APPLICATION_OCTET_STREAM_VALUE
@@ -38,6 +39,29 @@ class Blocks(
     @GetMapping("/{number}", produces = [APPLICATION_OCTET_STREAM_VALUE])
     fun read(@RequestParam("key") key: String, @PathVariable("number") number: Long) = store.read(key, number)
 
+    @DeleteMapping("/{number}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun delete(@RequestParam("key") key: String, @PathVariable("number") number: Long) {
+        store.delete(key, number)
+    }
+
+    @DeleteMapping(params = ["first", "count", "!before", "!from", "!all"])
+    fun deleteRange(
+        @RequestParam("key") key: String,
+        @RequestParam("first") first: Long,
+        @RequestParam("count") count: Int,
+    ) = store.delete(key, first, count)
+
+    @DeleteMapping(params = ["before", "!first", "!count", "!all"])
+    fun deleteByTime(
+        @RequestParam("key") key: String,
+        @RequestParam("before") before: Instant,
+        @RequestParam("from", required = false) from: Instant?,
+    ) = store.deleteByStoredTime(key, before, from)
+
+    @DeleteMapping(params = ["all=true", "!first", "!count", "!before", "!from"])
+    fun deleteAll(@RequestParam("key") key: String) = store.deleteAll(key)
+
     @GetMapping(produces = [APPLICATION_OCTET_STREAM_VALUE])
     fun range(
         @RequestParam("key") key: String,
@@ -47,11 +71,12 @@ class Blocks(
     ) {
         require(count in 1..65536) { "count must be between 1 and 65536" }
         val range = store.readRange(key, first, count)
-        response.contentType = APPLICATION_OCTET_STREAM_VALUE
-        response.setContentLengthLong(range.byteCount + count.toLong() * Int.SIZE_BYTES)
         val output = DataOutputStream(BufferedOutputStream(response.outputStream))
-        range.lengths.forEach(output::writeInt)
-        range.writeTo(output)
+        range.writeTo(output) {
+            response.contentType = APPLICATION_OCTET_STREAM_VALUE
+            response.setContentLengthLong(range.byteCount + count.toLong() * Int.SIZE_BYTES)
+            range.lengths.forEach(output::writeInt)
+        }
         output.flush()
     }
 

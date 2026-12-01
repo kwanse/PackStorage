@@ -2,6 +2,9 @@ package packstorage.server
 
 import java.nio.ByteBuffer
 import java.nio.file.Path
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset.UTC
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -11,6 +14,33 @@ import packstorage.BlockStore
 
 class BlocksTest {
     @TempDir lateinit var root: Path
+
+    @Test fun `HTTP deletion requires a selector and supports block range time and whole key`() {
+        val now = Instant.parse("2026-12-01T00:00:00Z")
+        BlockStore(root, clock = Clock.fixed(now, UTC)).use { store ->
+            val mvc = MockMvcBuilders.standaloneSetup(Blocks(store, 16)).build()
+            for (i in 0L..4L) store.append("k", i, byteArrayOf(i.toByte()))
+            store.append("other", 0, byteArrayOf())
+            fun request(vararg params: Pair<String, String>) =
+                mvc.perform(delete("/v1/blocks").param("key", "k").also { builder ->
+                    params.forEach { (name, value) -> builder.param(name, value) }
+                }).andReturn().response
+            assertEquals(400, request().status)
+            assertEquals(400, request("all" to "true", "first" to "0").status)
+            repeat(2) {
+                assertEquals(204, mvc.perform(delete("/v1/blocks/0").param("key", "k")).andReturn().response.status)
+            }
+            assertEquals("2", request("first" to "1", "count" to "2").contentAsString)
+            assertEquals(400, request("before" to "invalid").status)
+            assertEquals("0", request("before" to now.toString()).contentAsString)
+            val timed = request("from" to now.toString(), "before" to now.plusMillis(1).toString())
+            assertEquals("2", timed.contentAsString)
+            store.append("k", 5, byteArrayOf(1))
+            assertEquals("1", request("all" to "true").contentAsString)
+            assertArrayEquals(byteArrayOf(), store.read("other", 0))
+            assertEquals(404, mvc.perform(get("/v1/blocks/5").param("key", "k")).andReturn().response.status)
+        }
+    }
 
     @Test fun `binary HTTP predicts retries and returns original bytes and range boundaries`() {
         BlockStore(root).use { store ->
