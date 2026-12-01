@@ -1,2 +1,2 @@
 rootProject.name = "PackStorage"
-include("storage", "server")
+include("storage", "server", "time-index")

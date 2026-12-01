@@ -39,3 +39,18 @@ cmp input.bin output.bin
 - 저장 디렉터리는 프로세스 하나가 소유합니다. 파일 잠금과 디렉터리 동기화를 지원하는 로컬 파일시스템에서 실행합니다. 백업 시에는 같은 시점의 `.pack`과 `.idx`를 함께 보관합니다.
 
 엔진의 진입점은 `BlockStore.append`, `read`, `readRange`입니다. `BlockRange.lengths`로 경계를 얻고 `writeTo(OutputStream)`으로 전체 범위를 순차 전송할 수 있습니다.
+
+## 시각으로 블록 찾기
+
+호출자용 선택 모듈 `time-index`는 키 하나의 시각 구간을 블록 번호에 연결합니다. 서버와 저장 엔진은 이 모듈에 의존하지 않습니다. 시각 구간은 UTC 초 단위이며 시작을 포함하고 끝을 제외합니다.
+
+```kotlin
+val timeline = TimeBlockIndex()
+timeline.record(BlockWindow(blockNo = 7, start = firstEpochSecond, endExclusive = lastEpochSecond + 1))
+val number = timeline.find(Instant.parse("2026-12-01T09:00:00+09:00"))
+val bytes = number?.let { store.read(key, it) }
+```
+
+호출자는 업로드할 번호와 시각 구간을 자신의 영속 카탈로그에 보관합니다. PUT이 201 또는 204로 완료되면 해당 항목을 확정하고 인덱스에 반영합니다. 재시작하면 확정된 구간을 번호순으로 재생하고, 미확정 업로드는 같은 번호와 본문으로 재시도합니다.
+
+시작 또는 끝이 속한 1,000초 슬롯으로 후보 블록을 직접 찾습니다. 긴 수집 공백이 블록 내부에 있는 경우 그 중간 슬롯은 정렬된 구간을 이진 탐색합니다. 결과는 요청 시각을 감싸는 블록 번호입니다. 해당 초에 실제 레코드가 있는지는 호출자가 본문에서 확인합니다.
