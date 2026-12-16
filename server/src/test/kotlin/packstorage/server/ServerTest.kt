@@ -11,9 +11,11 @@ import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.springframework.boot.builder.SpringApplicationBuilder
+import org.springframework.boot.web.server.AbstractConfigurableWebServerFactory
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext
 import org.springframework.context.ApplicationContextException
 import org.springframework.core.NestedExceptionUtils
@@ -48,11 +50,12 @@ class ServerTest {
     @Test fun `standalone server authenticates block reads writes and deletions`() {
         val tokenFile = Files.writeString(directory.resolve("token"), "test-token\n")
         val arguments = arrayOf(
-            "--server.address=127.0.0.1", "--server.port=0",
-            "--packstorage.directory=$directory", "--packstorage.auth.token-file=$tokenFile",
+            "--server.port=0", "--packstorage.directory=$directory", "--packstorage.auth.token-file=$tokenFile",
         )
         SpringApplicationBuilder(Server::class.java).run(*arguments).use { context ->
             assertEquals(0, context.getBeansOfType(Retention::class.java).size)
+            val factory = context.getBean(AbstractConfigurableWebServerFactory::class.java)
+            assertTrue(factory.address.isLoopbackAddress)
             val port = (context as ServletWebServerApplicationContext).webServer.port
             Files.delete(tokenFile)
             HttpClient.newHttpClient().use { verifyBlockAccess(it, port) }
@@ -80,7 +83,7 @@ class ServerTest {
     }
 
     private fun verifyBlockAccess(client: HttpClient, port: Int) {
-        val blocks = "http://127.0.0.1:$port/v1/blocks"
+        val blocks = "http://localhost:$port/v1/blocks"
         val block = URI.create("$blocks/0?key=a%2Fb")
         val wholeKey = URI.create("$blocks?key=a%2Fb&all=true")
         val bytes = byteArrayOf(-1, 0, 13)
