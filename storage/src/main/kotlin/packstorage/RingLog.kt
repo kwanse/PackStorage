@@ -15,7 +15,7 @@ internal class RingLog(
     private val clock: Clock,
 ) : KeyLog {
     private val snapshot = directory.resolve("ring.idx")
-    private val index = RingSnapshot.load(snapshot, settings)
+    private var index = RingSnapshot.load(snapshot, settings)
     private val body = RingBody(directory.resolve("ring.pack"), settings.capacityBytes)
     private val access = ReentrantReadWriteLock()
     private var failed = false
@@ -91,7 +91,7 @@ internal class RingLog(
     private inline fun <T> edit(action: () -> T): T {
         check(access.readHoldCount == 0) { "Cannot modify a ring from its own range stream" }
         return access.write {
-            checkHealthy()
+            if (failed) recover()
             try {
                 action()
             } catch (failure: IOException) {
@@ -101,8 +101,16 @@ internal class RingLog(
         }
     }
 
+    private fun recover() {
+        // The previous rename may have succeeded even if syncing its directory failed.
+        syncDirectory(snapshot.parent)
+        body.verifySize()
+        index = RingSnapshot.load(snapshot, settings)
+        failed = false
+    }
+
     private fun checkHealthy() {
-        if (failed) throw IOException("Reopen the store to recover $snapshot")
+        if (failed) throw IOException("Retry the failed write or reopen the store to recover $snapshot")
     }
 
     private companion object {

@@ -10,6 +10,10 @@ import java.nio.file.StandardOpenOption.*
 /** A logical range is contiguous until EOF, then continues at byte zero. */
 internal class RingBody(private val path: Path, private val capacity: Long) {
     init {
+        verifySize()
+    }
+
+    fun verifySize() {
         if (Files.size(path) != capacity) throw IOException("Incorrect ring body size: $path")
     }
 

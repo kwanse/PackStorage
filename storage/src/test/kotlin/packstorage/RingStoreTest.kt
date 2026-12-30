@@ -115,6 +115,24 @@ class RingStoreTest {
         }
     }
 
+    @Test fun `retry reloads the committed snapshot in process after a transient write failure`() {
+        BlockStore(root, policy).use { store ->
+            store.append(key, 0, first)
+            val obstacle = Files.createDirectory(directory.resolve(".ring.idx.new"))
+            assertThrows(IOException::class.java) { store.append(key, 1, second) }
+            Files.delete(obstacle)
+            assertTrue(store.append(key, 1, second))
+            assertFalse(store.append(key, 1, second))
+            assertArrayEquals(first + second, stream(store.readRange(key, 0, 2)))
+            Files.createDirectory(obstacle)
+            assertThrows(IOException::class.java) { store.delete(key, 0) }
+            Files.delete(obstacle)
+            assertThrows(RingFull::class.java) { store.append(key, 2, first) }
+            assertArrayEquals(first, store.read(key, 0))
+            assertEquals(1L, store.delete(key, 0))
+        }
+    }
+
     @Test fun `policy enforces budget and registration before provisioning and keeps append logs independent`() {
         val keys = mapOf(key to settings, "other" to settings)
         assertThrows(IllegalArgumentException::class.java) { RingPolicy(keys, maxTotalBytes = 19) }
