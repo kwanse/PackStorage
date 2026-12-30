@@ -1,0 +1,18 @@
+# Explicitly load this file with --spring.config.additional-location=file:./config/packstorage-ring.example.yml
+packstorage:
+  ring:
+    max-total-bytes: 1800000000000
+    min-free-bytes: 100000000000
+    unlisted: REJECT
+    defaults:
+      capacity-bytes: 3000000000
+      max-blocks: 4096
+      reserve-percent: 20
+      preallocate: true
+      overflow: REJECT
+    keys:
+      - name: "candles/BTCUSDT"
+        capacity-bytes: 6000000000
+      - name: "candles/ETHUSDT"
+        capacity-bytes: 5000000000
+      - name: "candles/SOLUSDT"

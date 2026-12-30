@@ -15,6 +15,8 @@ import org.springframework.web.server.ResponseStatusException
 import packstorage.BlockConflict
 import packstorage.BlockStore
 import packstorage.MissingBlock
+import packstorage.RingFull
+import packstorage.UnlistedKey
 
 @RestController
 @RequestMapping("/v1/blocks")
@@ -96,6 +98,14 @@ class Blocks(
     @ExceptionHandler(BlockConflict::class)
     @ResponseStatus(HttpStatus.CONFLICT)
     fun conflict() = Unit
+
+    @ExceptionHandler(RingFull::class)
+    @ResponseStatus(HttpStatus.INSUFFICIENT_STORAGE)
+    fun full() = Unit
+
+    @ExceptionHandler(UnlistedKey::class)
+    @ResponseStatus(HttpStatus.FORBIDDEN)
+    fun unlisted() = Unit
 
     @ExceptionHandler(IllegalArgumentException::class)
     @ResponseStatus(HttpStatus.BAD_REQUEST)
