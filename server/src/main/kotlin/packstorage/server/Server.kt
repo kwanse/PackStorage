@@ -2,8 +2,10 @@ package packstorage.server
 
 import java.net.InetAddress
 import java.nio.file.Path
+import java.time.Clock
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.autoconfigure.SpringBootApplication
+import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.runApplication
 import org.springframework.boot.web.server.AbstractConfigurableWebServerFactory
 import org.springframework.boot.web.server.Ssl
@@ -13,6 +15,7 @@ import packstorage.BlockStore
 import packstorage.SealedReadMode
 
 @SpringBootApplication(proxyBeanMethods = false)
+@EnableConfigurationProperties(RingProperties::class)
 class Server {
     @Bean
     fun restrictPlainHttpToLoopback() = WebServerFactoryCustomizer<AbstractConfigurableWebServerFactory> { factory ->
@@ -29,7 +32,8 @@ class Server {
     fun blockStore(
         @Value("\${packstorage.directory:./blocks}") directory: String,
         @Value("\${packstorage.sealed-reads:POSITIONAL}") mode: SealedReadMode,
-    ) = BlockStore(Path.of(directory), mode)
+        rings: RingProperties,
+    ) = BlockStore(Path.of(directory), mode, Clock.systemUTC(), rings.policy())
 }
 
 fun main(args: Array<String>) {
