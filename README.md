@@ -8,15 +8,17 @@ JDK 21에서 다음 명령을 실행합니다.
 
 ```sh
 ./gradlew test :server:bootJar
-java -jar server/build/libs/server-0.1.0.jar --packstorage.directory=./blocks
+java -jar server/build/libs/server-0.1.0.jar --packstorage.directory=./blocks \
+  --packstorage.auth.token-file="$TOKEN_FILE"
 ```
 
-기본 포트는 8080입니다. 다음 예제는 입력 파일을 블록 0으로 저장하고 원래 바이트를 읽습니다.
+`TOKEN_FILE`은 Bearer 토큰 한 줄이 들어 있는 파일 경로입니다. 인증 파일은 저장소 밖에 둡니다.
+기본 HTTP는 루프백 전용입니다. 원격 접속에는 서버 SSL을 설정합니다. 기본 포트는 8080입니다. 다음 예제는 입력 파일을 블록 0으로 저장하고 원래 바이트를 읽습니다.
 
 ```sh
-curl --fail -X PUT -H 'Content-Type: application/octet-stream' \
+curl --fail -H "Authorization: Bearer $(cat "$TOKEN_FILE")" -X PUT -H 'Content-Type: application/octet-stream' \
   --data-binary @input.bin 'http://localhost:8080/v1/blocks/0?key=example'
-curl --fail 'http://localhost:8080/v1/blocks/0?key=example' -o output.bin
+curl --fail -H "Authorization: Bearer $(cat "$TOKEN_FILE")" 'http://localhost:8080/v1/blocks/0?key=example' -o output.bin
 cmp input.bin output.bin
 ```
 
@@ -32,6 +34,56 @@ cmp input.bin output.bin
 
 블록 번호는 키마다 0부터 시작합니다. 키는 비어 있지 않은 UTF-8 문자열이며 쿼리 매개변수로 URL 인코딩합니다. 범위에 아직 기록되지 않은 블록이 있으면 전체 요청에 404를 반환합니다. HTTP 업로드 한도는 기본 16MiB이며 `--packstorage.max-block-bytes`로 변경할 수 있습니다. 한 번의 범위 요청은 최대 65,536블록입니다.
 
+## 키별 링 저장소
+
+설정이 없으면 기존 세그먼트 저장소(APPEND)를 사용합니다. [외부 YAML 예시](config/packstorage-ring.example.yml)를
+복사하고 키 목록과 디스크 예산을 실제 환경에 맞게 조정합니다. 예시 파일은 자동 적용되지 않습니다.
+
+```sh
+java -jar server/build/libs/server-0.1.0.jar --packstorage.directory=/Volumes/data/blocks \
+  --packstorage.auth.token-file="$TOKEN_FILE" \
+  --spring.config.additional-location=file:./config/packstorage-ring.example.yml
+```
+
+`packstorage.ring.keys`에 등록한 정확한 이름마다 독립적인 링을 사용합니다. 키의 대소문자와 슬래시를 보존합니다.
+`defaults`의 각 항목을 키별로 재정의할 수 있습니다. 단위는 바이트입니다.
+
+| 설정 | 기본값 | 의미 |
+| --- | --- | --- |
+| `defaults.capacity-bytes` | 3000000000 | 예비 공간을 포함한 본문 파일 크기 |
+| `defaults.max-blocks` | 4096 | 재사용할 수 있는 인덱스 슬롯 개수 |
+| `defaults.reserve-percent` | 20 | 점유량이 80%를 넘을 때 경고하고 남은 용량도 계속 사용 |
+| `defaults.preallocate` | true | 최초 PUT에서 파일 공간을 사전 할당. false이면 파일 길이만 설정 |
+| `defaults.overflow` | REJECT | 슬롯이나 바이트가 부족하면 HTTP 507. EVICT_OLDEST는 자동 만료 허용 |
+| `max-total-bytes` | Long.MAX_VALUE | 등록한 링 본문 용량 합계 한도. 초과 시 시작 실패 |
+| `min-free-bytes` | 0 | 새 링 할당 전에 확인하는 디스크 여유분 |
+| `unlisted` | 등록 키가 있으면 REJECT, 없으면 APPEND | 미등록 키 PUT에 403 반환 또는 기존 APPEND 사용 |
+
+최초 PUT까지 디스크 공간을 예약하지 않습니다. macOS는 연속 공간을 먼저 요청하고, 실패하면 분산 할당을 시도합니다.
+Linux는 posix_fallocate를 사용합니다. 지원되지 않으면 파일 전체를 순차적으로 0으로 초기화하므로 최초 요청이
+오래 걸릴 수 있습니다. 사전 할당해도 물리적 연속성은 보장되지 않습니다. 용량 합계에는 인덱스, 임시 파일,
+APPEND 키나 다른 프로세스가 사용하는 공간이 포함되지 않습니다. 예비 비율은 키별 경고 기준입니다.
+
+링 파일 경로는 `rings/<키 해시>/ring.pack`과 `ring.idx`입니다. 설정을 변경한 뒤 재시작하면 기존 링의 키 등록,
+용량, 슬롯 수, 사전 할당 방식을 검사합니다. 불일치하거나 기존 APPEND 키를 링으로 지정하면 기동을 중단합니다.
+이전 데이터는 기존 키로 계속 조회할 수 있습니다. 형식이나 용량을 바꾸려면 별도 키로 복사하고 검증한 후
+호출자를 전환합니다. 백업할 때는 종료 상태나 동일 시점 스냅샷에서 두 파일을 함께 보관합니다.
+
+한 키의 블록 번호는 계속 증가합니다. 시간 구간이나 인코딩 규칙은 없습니다. 예를 들어 `candles/BTCUSDT`에
+블록 0, 1, 2를 쓰고 `first=0&count=3`으로 요청하면 파일 끝을 넘어도 최대 두 구간으로 순차 전송합니다.
+기간별 조회가 필요하면 호출자가 날짜와 블록 번호를 연결합니다. DELETE로 중간 블록을 지우면 즉시 조회에서
+제외되며 앞에서부터 연속으로 삭제된 슬롯과 바이트만 재사용합니다. 전체 삭제 후에도 다음 번호와 파일 크기는 유지됩니다.
+
+**EVICT_OLDEST는 데이터 삭제를 허용할 때만 선택합니다.** 새 블록 쓰기 전 필요한 만큼 가장 오래된 블록을
+먼저 만료하고 디스크에 확정합니다. 이후 쓰기가 실패해도 만료된 블록은 돌아오지 않습니다. 본문 용량보다 큰
+블록은 만료 없이 거절합니다. 이미 확정된 블록을 같은 번호와 바이트로 재전송하면 204, 만료된 번호는 409입니다.
+
+슬롯은 블록 번호를 슬롯 수로 나눈 나머지로 찾습니다. 메모리에는 위치, 길이, 저장 시각 배열을 둡니다.
+쓰기 시 본문을 동기화한 뒤 점유 중인 항목의 길이, 삭제 여부, 저장 시각과 시작 위치를 스냅샷으로 저장합니다.
+같은 시점의 CRC32C 검증 사본 두 개를 한 파일에서 원자적으로 교체합니다. 복구 시 사본 하나가 손상되면 다른
+사본으로 위치를 복원합니다. 둘 다 손상되거나 본문 크기가 다르면 시작에 실패합니다. 체크섬은 인덱스에 적용됩니다.
+쓰기 중 I/O 오류가 발생하면 저장소를 다시 연 뒤 마지막 미확정 블록을 같은 번호와 본문으로 재전송합니다.
+
 ## 삭제와 보관 기간
 
 여러 블록을 대상으로 하는 DELETE는 실제로 새로 삭제한 개수를 반환합니다. 삭제한 블록 또는 그 블록을 포함하는 범위를 읽으면 404입니다. 번호는 계속 증가하며, 삭제한 번호로 다시 PUT하면 409입니다. 키 전체 삭제는 요청 시점까지 확정된 번호를 대상으로 합니다. 같은 요청을 다시 보내면 그 사이에 추가된 블록도 대상이 됩니다. 여러 세그먼트에 걸친 삭제는 세그먼트별로 확정되며 중간 오류가 발생하면 같은 범위나 시각 구간으로 재시도할 수 있습니다.
@@ -44,9 +96,9 @@ cmp input.bin output.bin
 
 기준은 저장소가 최초 쓰기에 기록한 UTC 시각(밀리초)입니다. 동일 PUT의 재시도는 보관 기간을 연장하지 않습니다. 예전 포맷에서 저장 시각을 모르는 블록은 기간 삭제 대상에서 제외되며, 번호나 키로 명시적 삭제할 수 있습니다. 캔들 시각 등 본문에 담긴 시간대로 삭제하려면 호출자가 해당 블록 번호를 선택합니다.
 
-삭제 표시는 즉시 조회에 반영됩니다. 세그먼트에 남아 있는 유효 블록이 모두 삭제되면 본문 파일을 빈 파일로 교체해 용량을 회수합니다. 일부만 삭제된 세그먼트의 본문은 그때까지 디스크에 남습니다. 이전 파일에 대한 mmap이 있으면 OS가 해당 매핑을 해제할 때 실제 공간이 반환됩니다.
+삭제 표시는 즉시 조회에 반영됩니다. APPEND 방식에서 세그먼트에 남아 있는 유효 블록이 모두 삭제되면 본문 파일을 빈 파일로 교체해 용량을 회수합니다. 일부만 삭제된 세그먼트의 본문은 그때까지 디스크에 남습니다. 이전 파일에 대한 mmap이 있으면 OS가 해당 매핑을 해제할 때 실제 공간이 반환됩니다.
 
-## 디스크 형식과 내구성
+## APPEND 디스크 형식과 내구성
 
 키의 UTF-8 바이트를 SHA-256으로 해시해 디렉터리 이름으로 사용합니다. 세그먼트당 블록 수는 1,024개입니다. 이 값과 아래 형식은 디스크 포맷의 일부입니다.
 
