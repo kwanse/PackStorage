@@ -9,11 +9,9 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption.CREATE
 import java.nio.file.StandardOpenOption.WRITE
-import java.security.MessageDigest
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
-import java.util.HexFormat
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
@@ -30,7 +28,14 @@ class BlockStore(
     directory: Path,
     private val sealedReads: SealedReadMode,
     private val clock: Clock,
+    ringPolicy: RingPolicy,
 ) : Closeable {
+    constructor(directory: Path, sealedReads: SealedReadMode, clock: Clock) :
+        this(directory, sealedReads, clock, RingPolicy())
+
+    constructor(directory: Path, ringPolicy: RingPolicy) :
+        this(directory, SealedReadMode.POSITIONAL, Clock.systemUTC(), ringPolicy)
+
     constructor(directory: Path, sealedReads: SealedReadMode = SealedReadMode.POSITIONAL) :
         this(directory, sealedReads, Clock.systemUTC())
 
@@ -41,6 +46,7 @@ class BlockStore(
     private val directories = ConcurrentHashMap<Path, KeyLog>()
     private val lifecycle = ReentrantReadWriteLock()
     private val owner: FileLock
+    private val rings: RingStorage
 
     init {
         val requested = directory.toAbsolutePath().normalize()
@@ -50,6 +56,12 @@ class BlockStore(
         if (!ownedRoots.add(root)) throw OverlappingFileLockException()
         try {
             owner = acquireLock(root)
+            try {
+                rings = RingStorage(root, ringPolicy, clock)
+            } catch (failure: Exception) {
+                owner.channel().close()
+                throw failure
+            }
         } catch (failure: Exception) {
             ownedRoots.remove(root)
             throw failure
@@ -59,6 +71,10 @@ class BlockStore(
     /** Returns true for a new append, false for a retry of an identical committed block. */
     fun append(key: String, expectedBlockNo: Long, bytes: ByteArray): Boolean = lifecycle.read {
         require(expectedBlockNo >= 0 && expectedBlockNo < Long.MAX_VALUE)
+        check(owner.isValid) { "Store is closed" }
+        require(key.isNotEmpty()) { "Key must be nonempty" }
+        val ring = rings.forAppend(key, expectedBlockNo, bytes.size)
+        if (ring != null) return@read ring.append(expectedBlockNo, bytes)
         val log = keyLog(key) { path ->
             if (expectedBlockNo != 0L) throw BlockConflict(expectedBlockNo, 0)
             createDirectory(path)
@@ -104,15 +120,19 @@ class BlockStore(
         val before = clock.instant().minus(age)
         var removed = 0L
         var failure: IOException? = null
+        fun expire(open: () -> KeyLog) {
+            try {
+                removed += open().deleteStoredBetween(null, before)
+            } catch (error: IOException) {
+                val aggregate = failure ?: IOException("Retention sweep incomplete").also { failure = it }
+                aggregate.addSuppressed(error)
+            }
+        }
+        for (ring in rings.active) expire { ring }
         Files.newDirectoryStream(root).use { entries ->
             for (path in entries) {
                 if (!KEY_DIRECTORY.matches(path.fileName.toString()) || !Files.isDirectory(path)) continue
-                try {
-                    removed += openLog(path).deleteStoredBetween(null, before)
-                } catch (e: IOException) {
-                    if (failure == null) failure = IOException("Retention sweep incomplete")
-                    failure.addSuppressed(e)
-                }
+                expire { openLog(path) }
             }
         }
         failure?.let { throw it }
@@ -122,10 +142,9 @@ class BlockStore(
     private fun keyLog(key: String, onMissing: (Path) -> Boolean = { false }): KeyLog? {
         check(owner.isValid) { "Store is closed" }
         require(key.isNotEmpty()) { "Key must be nonempty" }
+        rings.find(key)?.let { return it }
         logs[key]?.let { return it }
-        val bytes = key.encodeToByteArray(throwOnInvalidSequence = true)
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-        val path = root.resolve(HexFormat.of().formatHex(digest))
+        val path = root.resolve(keyDigest(key))
         if (!Files.isDirectory(path) && !onMissing(path)) return null
         return openLog(path).also { logs[key] = it }
     }
@@ -134,6 +153,7 @@ class BlockStore(
 
     override fun close() = lifecycle.write {
         if (!owner.isValid) return@write
+        rings.close()
         logs.clear()
         directories.clear()
         try {
