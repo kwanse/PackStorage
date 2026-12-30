@@ -130,7 +130,7 @@ class BlockStore(
         return openLog(path).also { logs[key] = it }
     }
 
-    private fun openLog(path: Path) = directories.computeIfAbsent(path) { KeyLog(it, sealedReads, clock) }
+    private fun openLog(path: Path) = directories.computeIfAbsent(path) { SegmentedLog(it, sealedReads, clock) }
 
     override fun close() = lifecycle.write {
         if (!owner.isValid) return@write

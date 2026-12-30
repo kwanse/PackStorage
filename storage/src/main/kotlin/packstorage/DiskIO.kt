@@ -6,7 +6,9 @@ import java.nio.channels.FileChannel
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardOpenOption.READ
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.StandardOpenOption.*
 
 internal fun FileChannel.readFully(buffer: ByteBuffer, start: Long) {
     var position = start
@@ -36,4 +38,14 @@ internal fun createDirectory(directory: Path) {
         if (!Files.isDirectory(directory)) throw exists
     }
     syncDirectory(parent)
+}
+
+internal fun replaceFile(file: Path, bytes: ByteArray) {
+    val temp = file.resolveSibling(".${file.fileName}.new")
+    FileChannel.open(temp, CREATE, WRITE, TRUNCATE_EXISTING).use {
+        it.writeFully(ByteBuffer.wrap(bytes), 0)
+        it.force(true)
+    }
+    Files.move(temp, file, ATOMIC_MOVE, REPLACE_EXISTING)
+    syncDirectory(file.parent)
 }

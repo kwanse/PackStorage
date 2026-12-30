@@ -2,12 +2,8 @@ package packstorage
 
 import java.io.IOException
 import java.nio.ByteBuffer
-import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
-import java.nio.file.StandardOpenOption.*
 import java.util.BitSet
 import java.util.zip.CRC32C
 
@@ -52,14 +48,4 @@ internal class SegmentDeletion(val slots: BitSet, val pending: Int = 0) {
 
         private fun checksum(bytes: ByteArray) = CRC32C().apply { update(bytes, 0, FILE_BYTES - 4) }.value.toInt()
     }
-}
-
-private fun replaceFile(file: Path, bytes: ByteArray) {
-    val temp = file.resolveSibling(".${file.fileName}.new")
-    FileChannel.open(temp, CREATE, WRITE, TRUNCATE_EXISTING).use {
-        it.writeFully(ByteBuffer.wrap(bytes), 0)
-        it.force(true)
-    }
-    Files.move(temp, file, ATOMIC_MOVE, REPLACE_EXISTING)
-    syncDirectory(file.parent)
 }
