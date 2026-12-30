@@ -52,7 +52,7 @@ internal class RingBody(private val path: Path, private val capacity: Long) {
         fun create(path: Path, settings: RingSettings) {
             FileChannel.open(path, CREATE_NEW, WRITE).use { file ->
                 if (settings.preallocate) {
-                    fill(file, settings.capacityBytes)
+                    if (!FileAllocation.reserve(path, settings.capacityBytes)) fill(file, settings.capacityBytes)
                 } else {
                     file.writeFully(ByteBuffer.allocate(1), settings.capacityBytes - 1)
                 }
